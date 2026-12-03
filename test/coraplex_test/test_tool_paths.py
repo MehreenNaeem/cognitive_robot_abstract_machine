@@ -20,6 +20,8 @@ from coraplex.robot_plans.actions.composite.tool_paths import (
     clamp_to_cylinder_xy,
     ramp,
 )
+from coraplex.exceptions import CutsStartAtAVerticalSide
+from semantic_digital_twin.datastructures.definitions import ObjectSide
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
 from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
 from semantic_digital_twin.world import World
@@ -123,6 +125,19 @@ def test_cutting_path_halving_cuts_center_at_half_height(box_body):
     ]
     np.testing.assert_allclose(np.unique(points[:, 0]), [0.0], atol=1e-9)
     assert points[:, 2].min() == pytest.approx(0.0)
+
+
+def test_cutting_path_needs_only_visual_shapes_on_the_body():
+    world = World()
+    body = Body(
+        name=PrefixedName("visual_only_box"),
+        visual=ShapeCollection([Box(scale=Scale(*BOX_SIZE))]),
+    )
+    with world.modify_world():
+        world.add_kinematic_structure_entity(body)
+    path = build_cutting_path(body, technique=CuttingTechnique.HALVING)
+    _, points, _ = _sample(path)
+    np.testing.assert_allclose(np.unique(points[:, 0]), [0.0], atol=1e-9)
 
 
 def test_slice_anchors_thickness_only_derives_cut_count():
@@ -255,3 +270,89 @@ def test_tool_path_sample_stitches_segments_without_duplicates():
     assert set(np.unique(segment_ids)) == {0, 1}
     assert path.duration == pytest.approx(2.0)
     assert times[-1] == pytest.approx(2.0)
+
+
+# %% where the cuts start
+
+LONG_BOX_SIZE = (0.3, 0.1, 0.1)
+
+
+@pytest.fixture
+def long_box_body() -> Body:
+    """
+    :return: A box three times as long along its x axis as along its y axis.
+    """
+    world = World()
+    body = Body(
+        name=PrefixedName("long_box"),
+        visual=ShapeCollection([Box(scale=Scale(*LONG_BOX_SIZE))]),
+    )
+    with world.modify_world():
+        world.add_kinematic_structure_entity(body)
+    return body
+
+
+def approach_starts(path: ToolPath) -> np.ndarray:
+    """
+    :param path: A cutting path.
+    :return: Where each of its cuts starts approaching the object, as rows of x, y, z.
+    """
+    return np.array(
+        [
+            segment.local_curve(0.0)
+            for segment in path.segments
+            if segment.kind is ToolPathSegmentKind.APPROACH
+        ]
+    )
+
+
+@pytest.mark.parametrize(
+    "starting_side",
+    [ObjectSide.BACK, ObjectSide.FRONT, ObjectSide.LEFT, ObjectSide.RIGHT],
+)
+def test_cuts_follow_one_another_away_from_their_starting_side(
+    long_box_body: Body, starting_side: ObjectSide
+) -> None:
+    starts = approach_starts(
+        build_cutting_path(
+            long_box_body,
+            technique=CuttingTechnique.SLICE,
+            number_of_cuts_on_local_x_axis=3,
+            starting_side=starting_side,
+        )
+    )
+    distances_from_the_starting_side = starts @ -starting_side.normal
+    assert np.all(np.diff(distances_from_the_starting_side) > 0)
+    np.testing.assert_allclose(
+        starts @ np.cross([0.0, 0.0, 1.0], starting_side.normal), 0.0, atol=1e-12
+    )
+
+
+def test_cuts_starting_at_the_back_by_default_go_across_the_x_axis(
+    long_box_body: Body,
+) -> None:
+    default = build_cutting_path(long_box_body, technique=CuttingTechnique.SLICE)
+    from_the_back = build_cutting_path(
+        long_box_body, technique=CuttingTechnique.SLICE, starting_side=ObjectSide.BACK
+    )
+    np.testing.assert_array_equal(_sample(default)[1], _sample(from_the_back)[1])
+
+
+def test_a_saw_starting_at_the_left_saws_along_the_x_axis(long_box_body: Body) -> None:
+    path = build_cutting_path(
+        long_box_body, technique=CuttingTechnique.SAW, starting_side=ObjectSide.LEFT
+    )
+    for segment in path.segments:
+        if segment.kind is not ToolPathSegmentKind.SAW:
+            continue
+        stroke = np.array([segment.local_curve(tau) for tau in np.linspace(0, 1, 50)])
+        np.testing.assert_allclose(stroke[:, 1], stroke[0, 1], atol=1e-12)
+        assert np.ptp(stroke[:, 0]) > 0.0
+
+
+@pytest.mark.parametrize("starting_side", [ObjectSide.TOP, ObjectSide.BOTTOM])
+def test_cuts_cannot_start_at_the_top_or_the_bottom(
+    long_box_body: Body, starting_side: ObjectSide
+) -> None:
+    with pytest.raises(CutsStartAtAVerticalSide):
+        build_cutting_path(long_box_body, starting_side=starting_side)

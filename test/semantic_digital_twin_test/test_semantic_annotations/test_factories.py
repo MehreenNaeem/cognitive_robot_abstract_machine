@@ -13,6 +13,7 @@ from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
 from semantic_digital_twin.exceptions import (
     CannotBeAPartOf,
     AmbiguousPart,
+    NotAPartOf,
     UnknownPartWholeRelationshipField,
 )
 from semantic_digital_twin.exceptions import (
@@ -1249,6 +1250,56 @@ def test_add_routes_plural_drawer_and_door():
     assert door in fridge.doors
     assert drawer not in fridge.doors
     assert door not in fridge.drawers
+
+
+def test_remove_empties_a_singular_part_field():
+    """
+    Remove(part) takes a part held by a singular field off the whole, leaving its body
+    where it is.
+    """
+    world = _world_with_root()
+    with world.modify_world():
+        door = Door.create_with_new_body_in_world(
+            name="door", scale=Scale(0.03, 1, 2), world=world
+        )
+        handle = Handle.create_with_new_body_in_world(name="handle", world=world)
+        door.add(handle)
+        door.remove(handle)
+
+    assert door.handle is None
+    assert handle.root in world.bodies
+
+
+def test_remove_takes_a_part_out_of_a_plural_part_field():
+    """
+    Remove(part) takes only that part out of a plural field.
+    """
+    world = _world_with_root()
+    with world.modify_world():
+        fridge = Fridge.create_with_new_body_in_world(
+            name="fridge", world=world, scale=Scale(1, 1, 2.0)
+        )
+        kept = Drawer.create_with_new_body_in_world(name="kept", world=world)
+        removed = Drawer.create_with_new_body_in_world(name="removed", world=world)
+        fridge.add(kept)
+        fridge.add(removed)
+        fridge.remove(removed)
+
+    assert fridge.drawers == [kept]
+
+
+def test_remove_rejects_what_is_not_a_part():
+    """
+    Remove(part) of an annotation the whole does not hold raises.
+    """
+    world = _world_with_root()
+    with world.modify_world():
+        door = Door.create_with_new_body_in_world(
+            name="door", scale=Scale(0.03, 1, 2), world=world
+        )
+        handle = Handle.create_with_new_body_in_world(name="handle", world=world)
+        with pytest.raises(NotAPartOf):
+            door.remove(handle)
 
 
 def test_add_routes_aperture_with_cut():

@@ -18,7 +18,9 @@ from coraplex.datastructures.enums import (
 from coraplex.exceptions import WipingTargetMissing
 from coraplex.plans.failures import MotionMadeNoProgress
 from coraplex.robot_plans.actions.base import ParallelAction
+from coraplex.robot_plans.actions.composite.object_splitting import ObjectSplitter
 from coraplex.robot_plans.actions.core.navigation import NavigateAction
+from coraplex.robot_plans.actions.core.robot_body import ParkArmsAction
 from coraplex.robot_plans.actions.composite.tool_based import (
     CuttingAction,
     MixingAction,
@@ -36,8 +38,11 @@ from cramph.data_types import LifeCycleValue
 from cramph.node import StatechartNode
 import krrood.symbolic_math.symbolic_math as sm
 from krrood.ormatic.data_access_objects.helper import to_dao
+from semantic_digital_twin.datastructures.definitions import ObjectSide
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
+    Apple,
+    Peel,
     PouringCup,
     CuttingKnife,
     Sponge,
@@ -47,6 +52,9 @@ from krrood_spatial_math.spatial_types import (
     HomogeneousTransformationMatrix,
     Pose,
     Pose2D,
+)
+from semantic_digital_twin.specifications.kinematic_structure_entities import (
+    BodySpecification,
 )
 from semantic_digital_twin.world_description.connections import FixedConnection
 from semantic_digital_twin.world_description.geometry import Box, Scale
@@ -62,6 +70,7 @@ from semantic_digital_twin.robots.pr2 import PR2
 from semantic_digital_twin.world import World
 
 from .conftest import expand
+from .test_object_splitting import visual_x_extent, visual_y_extent
 from ..plan_running import (
     robot_extensions,
     run_plan,
@@ -536,6 +545,126 @@ def test_a_wipe_stalled_beyond_its_tolerance_of_the_final_waypoint_is_not_done(
 
     with pytest.raises(MotionMadeNoProgress):
         run_plan(wiping, extensions)
+
+
+# %% cutting an object into pieces
+
+
+def test_a_cut_object_falls_apart_where_the_knife_went_down(
+    tool_action_world,
+) -> None:
+    """
+    A cut told to split the object leaves its pieces, split where the knife's stroke
+    went down, and the plan carries on after it.
+    """
+    world, robot, extensions, container, tool_body = tool_action_world
+    knife = CuttingKnife(
+        root=_attach_box_to_gripper(
+            world, robot, "held_knife", (0.02, 0.02, 0.15), 0.08
+        )
+    )
+    apple = Apple.get_annotation_specification(
+        "Apple",
+        BodySpecification.box("Apple", Scale(0.08, 0.08, 0.08)),
+        part_specifications={
+            "peel": Peel.get_annotation_specification(
+                "peel", BodySpecification.box("peel", Scale(0.08, 0.08, 0.08))
+            ),
+        },
+    ).spawn(
+        world,
+        parent_T_self=HomogeneousTransformationMatrix.from_xyz_rpy(2.4, 2.0, 0.99),
+    )
+    cutting = CuttingAction(
+        object_to_cut=apple.peel.root,
+        object_to_split=apple,
+        arm=robot.right_arm,
+        tool=knife,
+        technique=CuttingTechnique.HALVING,
+    )
+    expected_cut_positions = ObjectSplitter(
+        world=world, whole=apple
+    ).knife_cut_positions(
+        cutting_path=cutting._build_tool_path(), path_body=apple.peel.root
+    )
+    parking = ParkArmsAction(arms=robot.all_arms)
+    plan = Sequence(
+        nodes=[
+            NavigateAction(
+                planar_goal_pose=Pose2D.from_xy_yaw(
+                    x=1.85, y=2.0, reference_frame=world.root
+                )
+            ),
+            cutting,
+            parking,
+        ]
+    )
+
+    run_plan(plan, extensions)
+
+    assert [
+        piece.name.name for piece in world.get_semantic_annotations_by_type(Apple)
+    ] == [f"Apple_piece_{index}" for index in range(1, len(expected_cut_positions) + 2)]
+    assert parking.life_cycle_state == LifeCycleValue.SUCCEEDED
+
+
+def test_a_cut_starting_at_the_left_splits_the_object_lengthwise(
+    tool_action_world,
+) -> None:
+    """
+    A cut starting at the object's left goes across its y axis, so its pieces lie side
+    by side along y, moved apart by the splitter's separation.
+    """
+    world, robot, extensions, container, tool_body = tool_action_world
+    knife = CuttingKnife(
+        root=_attach_box_to_gripper(
+            world, robot, "lengthwise_knife", (0.02, 0.02, 0.15), 0.08
+        )
+    )
+    apple = Apple.get_annotation_specification(
+        "Apple",
+        BodySpecification.box("Apple", Scale(0.08, 0.08, 0.08)),
+        part_specifications={
+            "peel": Peel.get_annotation_specification(
+                "peel", BodySpecification.box("peel", Scale(0.08, 0.08, 0.08))
+            ),
+        },
+    ).spawn(
+        world,
+        parent_T_self=HomogeneousTransformationMatrix.from_xyz_rpy(2.4, 2.0, 0.99),
+    )
+    cutting = CuttingAction(
+        object_to_cut=apple.peel.root,
+        object_to_split=apple,
+        arm=robot.right_arm,
+        tool=knife,
+        technique=CuttingTechnique.HALVING,
+        starting_side=ObjectSide.LEFT,
+    )
+    plan = Sequence(
+        nodes=[
+            NavigateAction(
+                planar_goal_pose=Pose2D.from_xy_yaw(
+                    x=1.85, y=2.0, reference_frame=world.root
+                )
+            ),
+            cutting,
+        ]
+    )
+
+    run_plan(plan, extensions)
+
+    first, second = [
+        (
+            visual_x_extent(world=world, root=piece.root),
+            visual_y_extent(world=world, root=piece.root),
+        )
+        for piece in world.get_semantic_annotations_by_type(Apple)
+    ]
+    assert first[0] == pytest.approx(second[0])
+    assert first[1][0] - second[1][1] == pytest.approx(
+        ObjectSplitter(world=world, whole=apple).separation, abs=1e-6
+    )
 
 
 # %% keeping the torso upright

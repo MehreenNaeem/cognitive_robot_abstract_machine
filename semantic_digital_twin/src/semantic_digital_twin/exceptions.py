@@ -958,6 +958,33 @@ class CannotBeAPartOf(UsageError):
 
 
 @dataclass
+class NotAPartOf(UsageError):
+    """
+    Raised when ``remove`` is called with an annotation that no part-whole relationship
+    field of the whole holds.
+    """
+
+    annotation: SemanticAnnotation
+    """
+    The annotation the part was being removed from.
+    """
+
+    part: SemanticAnnotation
+    """
+    The annotation that is not a part of it.
+    """
+
+    def error_message(self) -> str:
+        return (
+            f"{self.part.name} cannot be removed from {self.annotation.name}: it is not "
+            f"one of its parts."
+        )
+
+    def suggest_correction(self) -> str:
+        return f"Remove only one of the parts {self.annotation.name} holds."
+
+
+@dataclass
 class AmbiguousPart(UsageError):
     """
     Raised when ``add`` is called with a part whose type matches more than one part-

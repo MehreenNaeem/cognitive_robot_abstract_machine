@@ -1,11 +1,13 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
+from numpy.typing import NDArray
 from typing_extensions import Callable
 
 from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
+from semantic_digital_twin.datastructures.definitions import ObjectSide
 from semantic_digital_twin.world_description.geometry import VolumetricBoundingBox
 from semantic_digital_twin.world_description.world_entity import Body
 
@@ -16,6 +18,7 @@ from coraplex.datastructures.enums import (
     ToolPathSegmentKind,
     WipingTechnique,
 )
+from coraplex.exceptions import CutsStartAtAVerticalSide
 
 LocalCurve = Callable[[float], np.ndarray]
 """
@@ -59,6 +62,15 @@ class ToolPathSegment:
     Index of the cut this segment belongs to, if the segment is part of a multi-cut
     path.
     """
+
+    def rotated(self, *, rotation: NDArray[np.float64]) -> ToolPathSegment:
+        """
+        :param rotation: The rotation from the frame of the segment's curve to another
+            frame.
+        :return: The segment with its curve in that other frame.
+        """
+        curve = self.local_curve
+        return replace(self, local_curve=lambda tau: rotation @ curve(tau))
 
     def sample(
         self, frame_np: np.ndarray, dt: float, t0: float = 0.0
@@ -766,6 +778,20 @@ class SliceAnchorPlacement:
         return thickness, count
 
 
+def cut_layout_rotation(*, starting_side: ObjectSide) -> NDArray[np.float64]:
+    """
+    :param starting_side: The side of an object its first cut is made at.
+    :return: The rotation from the frame cuts are laid out in to the object's frame: the
+        layout's x axis points away from the starting side, its z axis is the object's.
+    :raises CutsStartAtAVerticalSide: When the side is the object's top or bottom.
+    """
+    if starting_side.axis == ObjectSide.TOP.axis:
+        raise CutsStartAtAVerticalSide(starting_side=starting_side)
+    layout_x = -starting_side.normal
+    layout_z = ObjectSide.TOP.normal
+    return np.column_stack([layout_x, np.cross(layout_z, layout_x), layout_z])
+
+
 def build_cutting_path(
     food_body: Body,
     technique: CuttingTechnique = CuttingTechnique.SAW,
@@ -774,6 +800,7 @@ def build_cutting_path(
     reference_size: float = 0.10,
     slicing_priority: SlicingPriority = SlicingPriority.THICKNESS,
     approach_clearance: float = 0.02,
+    starting_side: ObjectSide = ObjectSide.BACK,
 ) -> ToolPath:
     """
     Build a cutting tool path sized to a food object.
@@ -782,22 +809,36 @@ def build_cutting_path(
     :param technique: The cutting technique to use.
     :param slice_thickness: Thickness of each slice in meters. Derived from
         ``number_of_cuts_on_local_x_axis`` if None.
-    :param number_of_cuts_on_local_x_axis: Number of cuts along the object's local X
-        axis. Derived from ``slice_thickness`` if None.
+    :param number_of_cuts_on_local_x_axis: Number of cuts away from the starting side.
+        Derived from ``slice_thickness`` if None.
     :param reference_size: Reference size in meters that scales the motion duration.
     :param slicing_priority: Parameter that is kept when ``slice_thickness`` and
         ``number_of_cuts_on_local_x_axis`` do not both fit the object.
     :param approach_clearance: Extra vertical clearance in meters when approaching the
         object from above.
+    :param starting_side: The side of the object the first cut is made at; the cuts go
+        across the horizontal axis through it, one after another away from it.
     :return: The cutting tool path in the food object's frame.
+    :raises CutsStartAtAVerticalSide: When the starting side is the object's top or
+        bottom.
     """
-    bounding_box = _local_bounding_box(food_body, use_visual=True)
+    rotation = cut_layout_rotation(starting_side=starting_side)
+    object_bounding_box = _local_bounding_box(food_body, use_visual=True)
+    corners = (
+        np.array([point.to_np()[:3] for point in object_bounding_box.get_points()])
+        @ rotation
+    )
+    bounding_box = VolumetricBoundingBox.from_array_bounds(
+        corners.min(axis=0), corners.max(axis=0), object_bounding_box.origin
+    )
     size_x = bounding_box.depth
     size_y = bounding_box.width
     size_z = bounding_box.height
     z_surface = bounding_box.max_z
 
-    duration_scale = _duration_scale_from_body(food_body, reference_size=reference_size)
+    duration_scale = _duration_scale_from_body(
+        food_body, reference_size=reference_size, use_visual_aabb=True
+    )
 
     margin_x = min(0.01, 0.15 * size_x)
     margin_y = min(0.01, 0.10 * size_y)
@@ -829,7 +870,7 @@ def build_cutting_path(
     def _approach_segment(cut_index: int, x_value: float) -> ToolPathSegment:
         """
         :param cut_index: Index of the cut the segment belongs to.
-        :param x_value: X position of the cut in the object's frame.
+        :param x_value: X position of the cut in the frame the cuts are laid out in.
         :return: A segment approaching the object's surface from above.
         """
         return ToolPathSegment(
@@ -844,7 +885,7 @@ def build_cutting_path(
     def _retract_segment(cut_index: int, x_value: float) -> ToolPathSegment:
         """
         :param cut_index: Index of the cut the segment belongs to.
-        :param x_value: X position of the cut in the object's frame.
+        :param x_value: X position of the cut in the frame the cuts are laid out in.
         :return: A segment retracting from the cut depth back above the object.
         """
         return ToolPathSegment(
@@ -859,7 +900,7 @@ def build_cutting_path(
     def _descend_segment(cut_index: int, x_value: float) -> ToolPathSegment:
         """
         :param cut_index: Index of the cut the segment belongs to.
-        :param x_value: X position of the cut in the object's frame.
+        :param x_value: X position of the cut in the frame the cuts are laid out in.
         :return: A segment pressing straight down to the cut depth.
         """
         return ToolPathSegment(
@@ -875,14 +916,14 @@ def build_cutting_path(
     def _saw_segment(cut_index: int, x_value: float) -> ToolPathSegment:
         """
         :param cut_index: Index of the cut the segment belongs to.
-        :param x_value: X position of the cut in the object's frame.
+        :param x_value: X position of the cut in the frame the cuts are laid out in.
         :return: A segment sawing down to the cut depth with a shear oscillation.
         """
 
         def _saw_curve(tau: float, x: float = x_value) -> np.ndarray:
             """
             :param tau: Normalized time in [0, 1].
-            :param x: X position of the cut in the object's frame.
+            :param x: X position of the cut in the frame the cuts are laid out in.
             :return: A point on the sawing curve.
             """
             shear_point = oscillatory_shear_local_profiled(
@@ -915,4 +956,4 @@ def build_cutting_path(
             segments.append(_descend_segment(cut_index, x_value))
         segments.append(_retract_segment(cut_index, x_value))
 
-    return ToolPath(segments)
+    return ToolPath([segment.rotated(rotation=rotation) for segment in segments])

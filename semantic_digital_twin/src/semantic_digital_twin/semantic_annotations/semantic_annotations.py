@@ -54,6 +54,7 @@ from semantic_digital_twin.semantic_annotations.mixins import (
     IsGraspable,
     HasRim,
     HasDrawnGraspsByDefault,
+    PartWholeRelationship,
 )
 from semantic_digital_twin.grasping.grasp_candidates import GraspCandidate
 from semantic_digital_twin.grasping.grasp_strategies import (
@@ -1195,9 +1196,91 @@ class Produce(Food):
 
 
 @dataclass(eq=False)
-class Fruit(Produce):
+class Peel(HasRootBody):
+    """
+    The outer skin of a fruit.
+    """
+
+
+@dataclass(eq=False)
+class Stem(HasRootBody):
+    """
+    The stalk a fruit grew on, where it remains attached to the fruit.
+    """
+
+
+@dataclass(eq=False)
+class Pulp(HasRootBody):
+    """
+    The edible flesh of a fruit between its peel and its core.
+    """
+
+
+@dataclass(eq=False)
+class Core(HasRootBody):
+    """
+    The tough centre of a fruit that holds its seeds.
+    """
+
+
+@dataclass(eq=False)
+class Seeds(HasRootBody):
+    """
+    All the seeds of a fruit, together in one body.
+    """
+
+
+@dataclass(eq=False)
+class Pit(HasRootBody):
+    """
+    The single hard stone in the centre of a fruit such as a peach or an avocado.
+    """
+
+
+@dataclass(eq=False)
+class Fruit(Produce, PartWholeRelationship):
     """
     Fruit.
+    """
+
+    peel: Peel | None = field(
+        default=None, metadata=IsPartWholeRelationship().as_dict()
+    )
+    """
+    The outer skin of the fruit.
+    """
+
+    stem: Stem | None = field(
+        default=None, metadata=IsPartWholeRelationship().as_dict()
+    )
+    """
+    The stalk of the fruit.
+    """
+
+    pulp: Pulp | None = field(
+        default=None, metadata=IsPartWholeRelationship().as_dict()
+    )
+    """
+    The edible flesh of the fruit.
+    """
+
+    core: Core | None = field(
+        default=None, metadata=IsPartWholeRelationship().as_dict()
+    )
+    """
+    The centre of the fruit that holds its seeds.
+    """
+
+    seeds: Seeds | None = field(
+        default=None, metadata=IsPartWholeRelationship().as_dict()
+    )
+    """
+    The seeds of the fruit.
+    """
+
+    pit: Pit | None = field(default=None, metadata=IsPartWholeRelationship().as_dict())
+    """
+    The stone in the centre of the fruit.
     """
 
 
@@ -1233,6 +1316,27 @@ class Carrot(Vegetable):
 class Apple(Fruit):
     """
     An apple.
+    """
+
+
+@dataclass(eq=False)
+class Avocado(Fruit):
+    """
+    An avocado.
+    """
+
+
+@dataclass(eq=False)
+class Peach(Fruit):
+    """
+    A peach.
+    """
+
+
+@dataclass(eq=False)
+class Watermelon(Fruit):
+    """
+    A watermelon.
     """
 
 

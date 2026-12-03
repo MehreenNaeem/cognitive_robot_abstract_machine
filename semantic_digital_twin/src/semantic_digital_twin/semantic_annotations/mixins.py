@@ -54,6 +54,7 @@ from semantic_digital_twin.exceptions import (
     CannotBeAPartOf,
     MissingMovableJointError,
     NoGraspGeometry,
+    NotAPartOf,
     NoSupportingSurfaceError,
     UnknownPartWholeRelationshipField,
 )
@@ -688,6 +689,30 @@ class PartWholeRelationship(HasRootKinematicStructureEntity, Mixin):
             getattr(self, match.field.name).append(part)
         else:
             setattr(self, match.field.name, part)
+
+    @synchronized_attribute_modification
+    def remove(self, part: HasRootKinematicStructureEntity) -> None:
+        """
+        Stop ``part`` being a structural part, taking it out of the part-whole
+        relationship field that holds it; its root stays where it is in the world.
+
+        :param part: One of :attr:`parts`.
+        :raises NotAPartOf: If no part-whole relationship field holds ``part``.
+        """
+        for wrapped_part_whole_relationship_field in WrappedClass(
+            clazz=type(self)
+        ).fields_with_metadata(metadata_type=IsPartWholeRelationship):
+            field_name = wrapped_part_whole_relationship_field.field.name
+            value = getattr(self, field_name)
+            if not wrapped_part_whole_relationship_field.is_many_to_many_relationship:
+                if value is part:
+                    setattr(self, field_name, None)
+                    return
+                continue
+            if any(held is part for held in value):
+                value[:] = [held for held in value if held is not part]
+                return
+        raise NotAPartOf(annotation=self, part=part)
 
     @property
     def parts(self) -> list[HasRootKinematicStructureEntity]:

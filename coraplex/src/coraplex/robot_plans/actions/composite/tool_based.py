@@ -18,10 +18,12 @@ from semantic_digital_twin.collision_checking.collision_rules import (
     AllowCollisionForEndEffector,
 )
 from semantic_digital_twin.datastructures.alignment import AlignmentPair
+from semantic_digital_twin.datastructures.definitions import ObjectSide
 from semantic_digital_twin.robots.robot_part_mixins import HasMobileBase
+from semantic_digital_twin.semantic_annotations.mixins import HasRootBody
 from semantic_digital_twin.semantic_annotations.semantic_annotations import Tool
 from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix, Point3
-from krrood_spatial_math.spatial_types import Pose
+from krrood_spatial_math.spatial_types import Pose, Vector3
 from semantic_digital_twin.world_description.world_entity import (
     Body,
     KinematicStructureEntity,
@@ -39,6 +41,7 @@ from coraplex.exceptions import (
     MissingWaypoints,
     WipingTargetMissing,
 )
+from cramph.data_types import LifeCycleValue
 from cramph.node import StatechartNode
 from coraplex.robot_plans.actions.base import (
     Action,
@@ -60,12 +63,14 @@ from giskardpy.motion_statechart.tasks.align_planes import AlignPlanes
 from giskardpy.motion_statechart.tasks.cartesian_tasks import (
     CartesianPositionTrajectory,
 )
+from coraplex.robot_plans.actions.composite.object_splitting import ObjectSplitter
 from coraplex.robot_plans.actions.composite.tool_paths import (
     ToolPath,
     ToolPathSegment,
     build_container_path,
     build_cutting_path,
     build_surface_path,
+    cut_layout_rotation,
     planar_spiral_xy,
     planar_sweep_x,
 )
@@ -262,7 +267,7 @@ class CuttingAction(ToolMotionAction, ParallelAction):
 
     number_of_cuts_on_local_x_axis: int | None = None
     """
-    Number of cut passes along the object's local X axis.
+    Number of cut passes away from :attr:`starting_side`.
 
     Derived from ``slice_thickness`` and the object size if None.
     """
@@ -273,6 +278,39 @@ class CuttingAction(ToolMotionAction, ParallelAction):
     ``number_of_cuts_on_local_x_axis`` do not both fit the object.
     """
 
+    object_to_split: HasRootBody | None = None
+    """
+    The object :attr:`object_to_cut` belongs to, which falls apart into pieces where the
+    knife went down into it once the cut succeeded; ``None`` leaves it whole.
+    """
+
+    starting_side: ObjectSide = ObjectSide.BACK
+    """
+    The side of :attr:`object_to_cut` the first cut is made at, named in its frame; the
+    cuts go across the horizontal axis through it, one after another away from it.
+    """
+
+    def on_end(self) -> None:
+        """
+        Differs from :meth:`Action.on_end` in also splitting :attr:`object_to_split`, if
+        any, once the cut succeeded, see :meth:`~coraplex.robot_plans.actions.composite.
+
+        object_splitting.ObjectSplitter.split_where_knife_cut`.
+        """
+        super().on_end()
+        if (
+            self.object_to_split is None
+            or self.life_cycle_state != LifeCycleValue.SUCCEEDED
+        ):
+            return
+        ObjectSplitter(
+            world=self.world,
+            whole=self.object_to_split,
+            starting_side=self.starting_side,
+        ).split_where_knife_cut(
+            cutting_path=self._build_tool_path(), path_body=self.object_to_cut
+        )
+
     def _build_tool_path(self) -> ToolPath:
         return build_cutting_path(
             self.object_to_cut,
@@ -280,6 +318,7 @@ class CuttingAction(ToolMotionAction, ParallelAction):
             slice_thickness=self.slice_thickness,
             number_of_cuts_on_local_x_axis=self.number_of_cuts_on_local_x_axis,
             slicing_priority=self.slicing_priority,
+            starting_side=self.starting_side,
         )
 
     def _path_frame(self) -> HomogeneousTransformationMatrix:
@@ -288,6 +327,31 @@ class CuttingAction(ToolMotionAction, ParallelAction):
     @property
     def _alignment_target(self) -> Body | Pose | None:
         return self.object_to_cut
+
+    @property
+    def _alignment_pairs(self) -> list[AlignmentPair]:
+        """
+        Differs from :meth:`ToolMotionAction._alignment_pairs` in turning the target's
+        normals with the cuts, so the blade lies in their plane.
+
+        Cuts starting at either end of an axis keep the same blade heading.
+        """
+        blade_side = (
+            ObjectSide.LEFT
+            if self.starting_side.axis == ObjectSide.LEFT.axis
+            else ObjectSide.BACK
+        )
+        rotation = cut_layout_rotation(starting_side=blade_side)
+        return [
+            AlignmentPair(
+                tip_normal=pair.tip_normal,
+                reference_normal=Vector3(
+                    *(rotation @ pair.reference_normal.to_np()[:3]),
+                    reference_frame=pair.reference_normal.reference_frame,
+                ),
+            )
+            for pair in super()._alignment_pairs
+        ]
 
 
 @dataclass(kw_only=True, eq=False, repr=False)

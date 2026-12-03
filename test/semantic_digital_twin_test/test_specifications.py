@@ -85,6 +85,13 @@ from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     Table,
     DoorWithType,
     EntryWay,
+    Apple,
+    Peel,
+    Stem,
+    Pulp,
+    Core,
+    Seeds,
+    Pit,
 )
 from krrood_spatial_math.spatial_types import (
     HomogeneousTransformationMatrix,
@@ -1877,6 +1884,29 @@ def test_nested_list_valued_parts_on_to_many_field(empty_world):
     ).spawn(empty_world)
     assert len(wall.apertures) == 2
     assert all(isinstance(aperture, Aperture) for aperture in wall.apertures)
+
+
+def test_fruit_parts_are_mounted_below_the_fruit(empty_world):
+    part_types = {
+        "peel": Peel,
+        "stem": Stem,
+        "pulp": Pulp,
+        "core": Core,
+        "seeds": Seeds,
+        "pit": Pit,
+    }
+    apple = Apple.get_annotation_specification(
+        "apple",
+        BodySpecification.box("apple", Scale(0.08, 0.08, 0.08)),
+        part_specifications={
+            field_name: part_type.get_annotation_specification(
+                field_name, BodySpecification.box(field_name, Scale(0.01, 0.01, 0.01))
+            )
+            for field_name, part_type in part_types.items()
+        },
+    ).spawn(empty_world)
+    assert [type(part) for part in apple.parts] == list(part_types.values())
+    assert all(part.root.parent_connection.parent is apple.root for part in apple.parts)
 
 
 def test_list_value_on_singular_part_field_raises():

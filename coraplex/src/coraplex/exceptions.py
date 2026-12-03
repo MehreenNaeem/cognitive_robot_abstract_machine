@@ -8,6 +8,7 @@ from krrood.exceptions import DataclassException
 from coraplex.plans.failures import PlanFailure
 
 if TYPE_CHECKING:
+    from semantic_digital_twin.datastructures.definitions import ObjectSide
     from coraplex.robot_plans.actions.base import Action
     from cramph.node import StatechartNode
     from semantic_digital_twin.robots.robot_parts import AbstractRobot, Arm
@@ -369,3 +370,27 @@ class NotOnASingleLevelException(DataclassException):
 
     def suggest_correction(self) -> str:
         return f"Move the robot to a recognized level"
+
+
+# %% cutting
+
+
+@dataclass(kw_only=True)
+class CutsStartAtAVerticalSide(DataclassException):
+    """
+    Raised when cuts are asked to start at the top or the bottom of an object, while a
+    knife always comes down on it from above.
+    """
+
+    starting_side: ObjectSide
+    """
+    The side the cuts were asked to start at.
+    """
+
+    def error_message(self) -> str:
+        return (
+            f"cuts cannot start at the {self.starting_side.name.lower()} of an object"
+        )
+
+    def suggest_correction(self) -> str:
+        return "start the cuts at the object's front, back, left or right"
